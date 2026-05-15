@@ -1,0 +1,392 @@
+// ============================================================================
+//  Sistema de gestión de máquinas dispensadoras
+//  Stack: Next.js 16 + Prisma + PostgreSQL
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+//  USUARIOS Y AUTH
+// ============================================================================
+
+enum Role {
+  ADMIN
+  OPERADOR
+  CONSULTA
+}
+
+model User {
+  id              String    @id @default(uuid())
+  email           String    @unique
+  passwordHash    String    @map("password_hash")
+  firstName       String    @map("first_name")
+  lastName        String?   @map("last_name")
+  role            Role      @default(OPERADOR)
+  isActive        Boolean   @default(true) @map("is_active")
+  lastLoginAt     DateTime? @map("last_login_at")
+  telegramChatId  String?   @map("telegram_chat_id")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+  deletedAt       DateTime? @map("deleted_at")
+
+  comprasCreadas      Compra[]      @relation("CompraCreador")
+  asignacionesHechas  Asignacion[]  @relation("AsignacionResponsable")
+  ventasRegistradas   Venta[]       @relation("VentaRegistrador")
+  movimientos         Movimiento[]
+  reportesEnviados    ReporteEnviado[]
+
+  @@index([email])
+  @@map("users")
+}
+
+// ============================================================================
+//  CATÁLOGOS
+// ============================================================================
+
+model Proveedor {
+  id          String    @id @default(uuid())
+  nombre      String
+  ruc         String?
+  telefono    String?
+  email       String?
+  direccion   String?
+  notas       String?
+  activo      Boolean   @default(true)
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  deletedAt   DateTime? @map("deleted_at")
+
+  compras     Compra[]
+
+  @@index([nombre])
+  @@map("proveedores")
+}
+
+model Producto {
+  id              String    @id @default(uuid())
+  sku             String    @unique
+  nombre          String
+  categoria       String?
+  unidad          String    @default("unidad")
+  precioCompra    Decimal   @default(0) @map("precio_compra") @db.Decimal(12, 2)
+  precioVenta     Decimal   @default(0) @map("precio_venta") @db.Decimal(12, 2)
+  vidaUtilDias    Int?      @map("vida_util_dias")
+  stockMinimo     Int       @default(5) @map("stock_minimo")
+  imagenUrl       String?   @map("imagen_url")
+  activo          Boolean   @default(true)
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+  deletedAt       DateTime? @map("deleted_at")
+
+  detallesCompra  DetalleCompra[]
+  asignaciones    Asignacion[]
+  detallesVenta   DetalleVenta[]
+  bodegaStock     BodegaStock?
+  stockMaquinas   StockMaquina[]
+  movimientos     Movimiento[]
+
+  @@index([sku])
+  @@index([nombre])
+  @@map("productos")
+}
+
+model Maquina {
+  id          String    @id @default(uuid())
+  codigo      String    @unique
+  nombre      String
+  empresa     String
+  direccion   String?
+  referencia  String?
+  activa      Boolean   @default(true)
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  deletedAt   DateTime? @map("deleted_at")
+
+  asignaciones    Asignacion[]
+  ventas          Venta[]
+  stockMaquinas   StockMaquina[]
+  movimientos     Movimiento[]
+
+  @@index([codigo])
+  @@index([empresa])
+  @@map("maquinas")
+}
+
+// ============================================================================
+//  COMPRAS  (entrada a bodega)
+// ============================================================================
+
+model Compra {
+  id              String    @id @default(uuid())
+  numero          String    @unique
+  fecha           DateTime  @default(now())
+  proveedorId     String?   @map("proveedor_id")
+  numeroFactura   String?   @map("numero_factura")
+  subtotal        Decimal   @default(0) @db.Decimal(12, 2)
+  total           Decimal   @default(0) @db.Decimal(12, 2)
+  notas           String?
+  facturaUrl      String?   @map("factura_url")
+  origen          String    @default("MANUAL")
+  creadorId       String?   @map("creador_id")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+  deletedAt       DateTime? @map("deleted_at")
+
+  proveedor       Proveedor?      @relation(fields: [proveedorId], references: [id])
+  creador         User?           @relation("CompraCreador", fields: [creadorId], references: [id])
+  detalles        DetalleCompra[]
+
+  @@index([fecha])
+  @@index([numero])
+  @@map("compras")
+}
+
+model DetalleCompra {
+  id              String    @id @default(uuid())
+  compraId        String    @map("compra_id")
+  productoId      String    @map("producto_id")
+  cantidad        Int
+  costoUnitario   Decimal   @map("costo_unitario") @db.Decimal(12, 2)
+  subtotal        Decimal   @db.Decimal(12, 2)
+  fechaCaducidad  DateTime? @map("fecha_caducidad")
+  notas           String?
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  compra          Compra    @relation(fields: [compraId], references: [id], onDelete: Cascade)
+  producto        Producto  @relation(fields: [productoId], references: [id])
+
+  @@index([compraId])
+  @@index([productoId])
+  @@map("detalle_compras")
+}
+
+// ============================================================================
+//  STOCK
+// ============================================================================
+
+model BodegaStock {
+  id              String    @id @default(uuid())
+  productoId      String    @unique @map("producto_id")
+  cantidad        Int       @default(0)
+  ultimaEntrada   DateTime? @map("ultima_entrada")
+  ultimaSalida    DateTime? @map("ultima_salida")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  producto        Producto  @relation(fields: [productoId], references: [id])
+
+  @@map("bodega_stock")
+}
+
+model StockMaquina {
+  id              String    @id @default(uuid())
+  maquinaId       String    @map("maquina_id")
+  productoId      String    @map("producto_id")
+  cantidad        Int       @default(0)
+  ultimaEntrada   DateTime? @map("ultima_entrada")
+  ultimaSalida    DateTime? @map("ultima_salida")
+  proximaCaducidad DateTime? @map("proxima_caducidad")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  maquina         Maquina   @relation(fields: [maquinaId], references: [id])
+  producto        Producto  @relation(fields: [productoId], references: [id])
+
+  @@unique([maquinaId, productoId])
+  @@index([maquinaId])
+  @@index([productoId])
+  @@map("stock_maquinas")
+}
+
+// ============================================================================
+//  ASIGNACIONES  (bodega → máquina)
+// ============================================================================
+
+model Asignacion {
+  id              String    @id @default(uuid())
+  numero          String    @unique
+  fecha           DateTime  @default(now())
+  maquinaId       String    @map("maquina_id")
+  productoId      String    @map("producto_id")
+  cantidad        Int
+  responsableId   String?   @map("responsable_id")
+  notas           String?
+  createdAt       DateTime  @default(now()) @map("created_at")
+  deletedAt       DateTime? @map("deleted_at")
+
+  maquina         Maquina   @relation(fields: [maquinaId], references: [id])
+  producto        Producto  @relation(fields: [productoId], references: [id])
+  responsable     User?     @relation("AsignacionResponsable", fields: [responsableId], references: [id])
+
+  @@index([fecha])
+  @@index([maquinaId])
+  @@map("asignaciones")
+}
+
+// ============================================================================
+//  VENTAS
+// ============================================================================
+
+model Venta {
+  id              String    @id @default(uuid())
+  numero          String    @unique
+  fecha           DateTime  @default(now())
+  maquinaId       String    @map("maquina_id")
+  total           Decimal   @default(0) @db.Decimal(12, 2)
+  ganancia        Decimal   @default(0) @db.Decimal(12, 2)
+  notas           String?
+  registradorId   String?   @map("registrador_id")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  deletedAt       DateTime? @map("deleted_at")
+
+  maquina         Maquina        @relation(fields: [maquinaId], references: [id])
+  registrador     User?          @relation("VentaRegistrador", fields: [registradorId], references: [id])
+  detalles        DetalleVenta[]
+
+  @@index([fecha])
+  @@index([maquinaId])
+  @@map("ventas")
+}
+
+model DetalleVenta {
+  id              String    @id @default(uuid())
+  ventaId         String    @map("venta_id")
+  productoId      String    @map("producto_id")
+  cantidad        Int
+  precioUnitario  Decimal   @map("precio_unitario") @db.Decimal(12, 2)
+  costoUnitario   Decimal   @map("costo_unitario") @db.Decimal(12, 2)
+  subtotal        Decimal   @db.Decimal(12, 2)
+  ganancia        Decimal   @db.Decimal(12, 2)
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  venta           Venta     @relation(fields: [ventaId], references: [id], onDelete: Cascade)
+  producto        Producto  @relation(fields: [productoId], references: [id])
+
+  @@index([ventaId])
+  @@index([productoId])
+  @@map("detalle_ventas")
+}
+
+// ============================================================================
+//  MOVIMIENTOS DE INVENTARIO  (log unificado)
+// ============================================================================
+
+enum TipoMovimiento {
+  COMPRA
+  ASIGNACION_OUT
+  ASIGNACION_IN
+  VENTA
+  AJUSTE
+  DEVOLUCION
+}
+
+model Movimiento {
+  id              String         @id @default(uuid())
+  fecha           DateTime       @default(now())
+  tipo            TipoMovimiento
+  productoId      String         @map("producto_id")
+  cantidad        Int
+  maquinaId       String?        @map("maquina_id")
+  referenciaTipo  String?        @map("referencia_tipo")
+  referenciaId    String?        @map("referencia_id")
+  usuarioId       String?        @map("usuario_id")
+  notas           String?
+
+  producto        Producto       @relation(fields: [productoId], references: [id])
+  maquina         Maquina?       @relation(fields: [maquinaId], references: [id])
+  usuario         User?          @relation(fields: [usuarioId], references: [id])
+
+  @@index([fecha])
+  @@index([tipo])
+  @@index([productoId])
+  @@index([maquinaId])
+  @@map("movimientos")
+}
+
+// ============================================================================
+//  ALERTAS
+// ============================================================================
+
+enum NivelAlerta {
+  INFO
+  ADVERTENCIA
+  CRITICA
+}
+
+enum EstadoAlerta {
+  ACTIVA
+  RESUELTA
+  IGNORADA
+}
+
+model Alerta {
+  id          String       @id @default(uuid())
+  fecha       DateTime     @default(now())
+  tipo        String
+  nivel       NivelAlerta  @default(ADVERTENCIA)
+  estado      EstadoAlerta @default(ACTIVA)
+  mensaje     String
+  contexto    Json?
+  resueltaAt  DateTime?    @map("resuelta_at")
+  createdAt   DateTime     @default(now()) @map("created_at")
+
+  @@index([estado])
+  @@index([fecha])
+  @@map("alertas")
+}
+
+// ============================================================================
+//  REPORTES Y CONFIG
+// ============================================================================
+
+model ReporteEnviado {
+  id          String    @id @default(uuid())
+  tipo        String
+  formato     String
+  destinos    String[]
+  asunto      String
+  enviadoAt   DateTime  @default(now()) @map("enviado_at")
+  enviadoPorId String?  @map("enviado_por_id")
+  exito       Boolean
+  error       String?
+
+  enviadoPor  User?     @relation(fields: [enviadoPorId], references: [id])
+
+  @@index([enviadoAt])
+  @@map("reportes_enviados")
+}
+
+model Configuracion {
+  clave       String    @id
+  valor       String
+  descripcion String?
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@map("configuracion")
+}
+
+// ============================================================================
+//  AUDIT LOG
+// ============================================================================
+
+model AuditLog {
+  id            String    @id @default(uuid())
+  usuarioId     String?   @map("usuario_id")
+  accion        String
+  recurso       String
+  recursoId     String?   @map("recurso_id")
+  valoresPrev   Json?     @map("valores_prev")
+  valoresNuevos Json?     @map("valores_nuevos")
+  ip            String?
+  userAgent     String?   @map("user_agent")
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  @@index([recurso])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
